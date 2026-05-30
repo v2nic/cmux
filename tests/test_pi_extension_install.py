@@ -112,6 +112,8 @@ const ctx = {
   cwd: "/tmp/pi-project",
   sessionManager: {
     getSessionId() { return "pi-session-test"; }
+    getLeafId() { return "pi-leaf-abc123"; }
+    branch(id) { globalThis.__branchedTo = id; }
   }
 };
 await handlers.get("session_start")({}, ctx);
@@ -153,6 +155,9 @@ await handlers.get("agent_end")({
                 return 1
         if '"session_id":"pi-session-test"' not in stdin_log:
             print(f"FAIL: extension did not pass session id, got {stdin_log!r}")
+            return 1
+        if '"leaf_id":"pi-leaf-abc123"' not in stdin_log:
+            print(f"FAIL: extension did not pass leaf id, got {stdin_log!r}")
             return 1
         if '"prompt":"hello pi"' not in stdin_log or '"last_assistant_message":"done"' not in stdin_log:
             print(f"FAIL: extension did not pass prompt/assistant payload, got {stdin_log!r}")

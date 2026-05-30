@@ -333,6 +333,7 @@ private struct ClaudeHookParsedInput {
     let object: [String: Any]?
     let rawFallback: String?
     let sessionId: String?
+    let leafId: String?
     let turnId: String?
     let cwd: String?
     let transcriptPath: String?
@@ -422,6 +423,7 @@ private func agentHookDebugSocketName(_ socketPath: String?) -> String {
 
 private struct ClaudeHookSessionRecord: Codable {
     var sessionId: String
+    var leafId: String?
     var workspaceId: String
     var surfaceId: String
     var cwd: String?
@@ -21811,6 +21813,7 @@ struct CMUXCLI {
                 object: nil,
                 rawFallback: fallback,
                 sessionId: nil,
+                leafId: nil,
                 turnId: nil,
                 cwd: nil,
                 transcriptPath: nil
@@ -21818,6 +21821,7 @@ struct CMUXCLI {
         }
 
         let sessionId = extractClaudeHookSessionId(from: object)
+        let leafId = firstString(in: object, keys: ["leaf_id", "leafId"])
         let turnId = firstString(in: object, keys: ["turn_id", "turnId"])
         let cwd = extractClaudeHookCWD(from: object)
         let transcriptPath = extractHookTranscriptPath(from: object)
@@ -21827,6 +21831,7 @@ struct CMUXCLI {
             object: compactObject,
             rawFallback: nil,
             sessionId: sessionId,
+            leafId: leafId,
             turnId: turnId,
             cwd: cwd,
             transcriptPath: transcriptPath
@@ -24292,9 +24297,15 @@ struct CMUXCLI {
         displayName: String,
         sessionId: String,
         cwd: String?,
-        launchCommand: AgentHookLaunchCommandRecord?
+        launchCommand: AgentHookLaunchCommandRecord?,
+        leafId: String? = nil
     ) {
-        let resumeEnvironment = agentSurfaceResumeEnvironment(kind: kind, environment: launchCommand?.environment)
+        var resumeEnvironment = agentSurfaceResumeEnvironment(kind: kind, environment: launchCommand?.environment)
+        // For Pi: inject leaf ID so the extension can restore the exact branch position
+        if kind == "pi", let leafId = leafId, !leafId.isEmpty {
+            if resumeEnvironment == nil { resumeEnvironment = [:] }
+            resumeEnvironment?["CMUX_PI_RESTORE_LEAF"] = leafId
+        }
         guard let command = agentSurfaceResumeCommand(
             kind: kind,
             sessionId: sessionId,
@@ -25337,9 +25348,11 @@ function sendHook(subcommand: string, ctx: ExtensionContext, extra: Record<strin
   const sessionId = firstString(ctx.sessionManager.getSessionId());
   if (!sessionId) return;
 
+  const leafId = ctx.sessionManager.getLeafId() || undefined;
   const cwd = firstString(ctx.cwd, process.cwd()) || process.cwd();
   const payload: Record<string, unknown> = {
     session_id: sessionId,
+    leaf_id: leafId,
     cwd,
     hook_event_name: eventName(subcommand),
     event: eventName(subcommand),
@@ -25359,6 +25372,15 @@ function sendHook(subcommand: string, ctx: ExtensionContext, extra: Record<strin
 
 export default function cmuxPiSessionExtension(pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
+    // Restore leaf position if cmux is rehydrating this surface
+    const restoreLeaf = process.env.CMUX_PI_RESTORE_LEAF;
+    if (restoreLeaf) {
+      try {
+        ctx.sessionManager.branch(restoreLeaf);
+      } catch (_) {
+        // Leaf ID no longer valid (e.g., session was compacted) — continue at current leaf
+      }
+    }
     sendHook("session-start", ctx);
   });
 
@@ -27253,7 +27275,8 @@ export default function cmuxPiSessionExtension(pi: ExtensionAPI) {
                         displayName: def.displayName,
                         sessionId: sessionId,
                         cwd: hookCwd ?? mapped?.cwd,
-                        launchCommand: launchCommand
+                        launchCommand: launchCommand,
+                        leafId: input.leafId
                     )
                 }
             }
